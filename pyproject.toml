@@ -1,0 +1,19 @@
+[project]
+name = "project-estimator"
+version = "0.1.0"
+description = "Software project estimator"
+readme = "README.md"
+authors = [
+    { name = "Christian Torres", email = "cctorresr@unal.edu.co" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi[standard]>=0.165.0",
+]
+
+[project.scripts]
+project-estimator = "project_estimator:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
