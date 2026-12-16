@@ -24,3 +24,12 @@ class EstimationResponse(BaseModel):
     latency_ms: int = Field(default=0, description="Server-side total latency in milliseconds")
     cache_hit: bool = Field(default=False, description="True when the response came from Redis")
     cost_usd: float = Field(default=0.0, description="Estimated USD cost based on token usage")
+
+
+class StreamEstimationRequest(BaseModel):
+    """Streaming endpoint request."""
+
+    transcription: str = Field(..., min_length=50, description="Meeting transcription text")
+    model: str | None = Field(default=None, description="Override the default model")
+    max_tokens: int = Field(default=4000, gt=0, le=16000)
+
