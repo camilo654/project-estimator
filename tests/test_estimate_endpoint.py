@@ -54,39 +54,40 @@ def call_log(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict]]:
     yield calls
 
 
-def test_estimate_endpoint_returns_wrapper_metadata(
+def _valid_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "description": "We need an internal web platform with auth and dashboard.",
+        "project_type": "internal_tool",
+        "detail_level": "medium",
+        "output_format": "phases_table",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_estimate_endpoint_returns_text_and_prompt_version(
     client: TestClient,
     call_log: list[dict],
 ) -> None:
-    payload = {"transcription": "We need an internal web platform with auth and dashboard. " * 2}
+    payload = _valid_payload()
     response = client.post("/api/v1/estimate", json=payload)
 
     assert response.status_code == 200
     body = response.json()
-    assert body["model"] == "gpt-4o-mini"
-    assert body["provider"] == "openai"
-    assert body["finish_reason"] == "stop"
-    assert body["usage"]["total_tokens"] == 1801
-    assert body["cache_hit"] is False
-    assert body["cost_usd"] == pytest.approx(0.000525)
-    assert body["latency_ms"] >= 0
+    assert body["text"] == "## Sample Project\n\nTotal hours: 100"
+    assert body["prompt_version"] == "v1"
     assert len(call_log) == 1
-    assert call_log[0]["user_message"] == payload["transcription"]
+    assert str(payload["description"]) in call_log[0]["user_message"]
+    assert "internal_tool" in call_log[0]["user_message"]
 
 
-def test_estimate_endpoint_propagates_cache_hit(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(llm_service, "_invoke_llm", lambda **_: _fake_response(cache_hit=True))
-
-    response = client.post("/api/v1/estimate", json={"transcription": "x" * 60})
-    assert response.status_code == 200
-    assert response.json()["cache_hit"] is True
+def test_estimate_endpoint_rejects_short_description(client: TestClient) -> None:
+    response = client.post("/api/v1/estimate", json=_valid_payload(description="too short"))
+    assert response.status_code == 422
 
 
-def test_estimate_endpoint_rejects_short_transcription(client: TestClient) -> None:
-    response = client.post("/api/v1/estimate", json={"transcription": "too short"})
+def test_estimate_endpoint_rejects_invalid_enum(client: TestClient) -> None:
+    response = client.post("/api/v1/estimate", json=_valid_payload(project_type="blockchain"))
     assert response.status_code == 422
 
 
@@ -99,6 +100,6 @@ def test_estimate_endpoint_returns_500_on_llm_error(
 
     monkeypatch.setattr(llm_service, "_invoke_llm", failing_llm)
 
-    response = client.post("/api/v1/estimate", json={"transcription": "x" * 60})
+    response = client.post("/api/v1/estimate", json=_valid_payload())
     assert response.status_code == 500
     assert "upstream unavailable" in response.json()["detail"]
