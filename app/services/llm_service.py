@@ -8,6 +8,8 @@ import structlog
 
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
 from app.dependencies import get_llm_wrapper
+from app.guardrails.input import check_input
+from app.guardrails.output import enforce_scope_response
 from app.prompts.loader import render_estimation_prompt
 from app.schemas.estimation import EstimationRequest, EstimationResult
 
@@ -85,8 +87,11 @@ def _invoke_llm_structured(
 def generate_estimation(
     request: EstimationRequest,
     prompt_version: str = PROMPT_VERSION,
+    openai_client: Any | None = None,
 ) -> dict[str, Any]:
     """Generate a structured software estimation from request parameters."""
+    check_input(request.description, openai_client=openai_client)
+
     system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
 
     log.info(
@@ -109,6 +114,8 @@ def generate_estimation(
     except Exception as exc:
         log.error("llm_call_failed", error=str(exc), error_type=type(exc).__name__)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
+
+    result = enforce_scope_response(result)
 
     log.info(
         "estimation_generated",

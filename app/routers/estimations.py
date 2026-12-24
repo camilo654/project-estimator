@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sse_starlette.sse import EventSourceResponse
 
 from app.dependencies import get_llm_wrapper
+from app.guardrails.input import InputGuardrailViolation
 from app.schemas.estimation import (
     EstimationRequest,
     EstimationResponse,
@@ -32,6 +33,12 @@ async def create_estimation(
     """Receive structured project parameters and return a software project estimation."""
     try:
         result = generate_estimation(request, prompt_version=prompt_version)
+    except InputGuardrailViolation as exc:
+        log.warning("input_guardrail_rejected", reason=exc.reason)
+        raise HTTPException(
+            status_code=400,
+            detail={"message": exc.message, "reason": exc.reason},
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except LLMServiceError as exc:
