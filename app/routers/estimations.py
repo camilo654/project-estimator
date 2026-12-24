@@ -3,10 +3,11 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sse_starlette.sse import EventSourceResponse
 
 from app.dependencies import get_llm_wrapper
+from app.guardrails.input import InputGuardrailViolation
 from app.schemas.estimation import (
     EstimationRequest,
     EstimationResponse,
@@ -25,10 +26,21 @@ router = APIRouter(prefix="/api/v1", tags=["estimations"])
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(request: EstimationRequest) -> EstimationResponse:
-    """Receive a meeting transcription and return a software project estimation."""
+async def create_estimation(
+    request: EstimationRequest,
+    prompt_version: str = Query(default="v1", pattern=r"^v\d+$"),
+) -> EstimationResponse:
+    """Receive structured project parameters and return a software project estimation."""
     try:
-        result = generate_estimation(request.transcription)
+        result = generate_estimation(request, prompt_version=prompt_version)
+    except InputGuardrailViolation as exc:
+        log.warning("input_guardrail_rejected", reason=exc.reason)
+        raise HTTPException(
+            status_code=400,
+            detail={"message": exc.message, "reason": exc.reason},
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except LLMServiceError as exc:
         log.error("estimation_endpoint_error", error=str(exc))
         raise HTTPException(status_code=500, detail=str(exc))

@@ -33,10 +33,12 @@ services:
       retries: 3
 
   redis:
-    image: redis:7-alpine
+    # Redis Stack bundles RediSearch + RedisJSON required by redisvl for vector queries.
+    image: redis/redis-stack:7.4.0-v0
     container_name: estimator-redis
     ports:
       - "6379:6379"
+      - "8001:8001"
     volumes:
       - redis_data:/data
     healthcheck:

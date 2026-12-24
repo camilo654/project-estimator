@@ -19,15 +19,19 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, TypeVar
 
+import instructor
 import litellm
 import structlog
 from litellm import Router
+from pydantic import BaseModel
 
 from app.services.cache import EstimationCache
 
 log = structlog.get_logger()
+
+T = TypeVar("T", bound=BaseModel)
 
 
 # Cost per 1M tokens (USD). Update as pricing changes.
@@ -104,6 +108,7 @@ class LLMWrapper:
             fallbacks=[{"estimator": ["estimator"]}],
             num_retries=num_retries,
         )
+        self._instructor = instructor.from_litellm(litellm.completion)
 
     # ------------------------------------------------------------------
     # Public API
@@ -177,6 +182,68 @@ class LLMWrapper:
         )
         self.cache.set(cache_key, result)
         return {**result, "cache_hit": False}
+
+    def complete_structured(
+        self,
+        *,
+        system_prompt: str,
+        user_message: str,
+        response_model: type[T],
+        model_override: str | None = None,
+        max_tokens: int = 4000,
+        max_retries: int = 6,
+    ) -> tuple[T, dict[str, Any]]:
+        """Run the LLM with Instructor and return ``(model_instance, meta)``."""
+        target_model = model_override or self.primary_model
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ]
+        api_key = (
+            self.anthropic_api_key
+            if _provider_from_model(target_model) == "anthropic"
+            else self.openai_api_key
+        )
+
+        log.info(
+            "llm_structured_call_started",
+            model=target_model,
+            response_model=response_model.__name__,
+        )
+        t0 = time.perf_counter()
+        try:
+            result = self._instructor.chat.completions.create(
+                model=target_model,
+                api_key=api_key,
+                timeout=self.timeout,
+                messages=messages,
+                response_model=response_model,
+                max_tokens=max_tokens,
+                max_retries=max_retries,
+            )
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            log.error(
+                "llm_structured_call_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+                latency_ms=latency_ms,
+            )
+            raise
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        meta = {
+            "model": _normalise_model_name(target_model),
+            "provider": _provider_from_model(target_model),
+            "latency_ms": latency_ms,
+        }
+        log.info(
+            "llm_structured_call_completed",
+            model=meta["model"],
+            provider=meta["provider"],
+            latency_ms=latency_ms,
+        )
+        return result, meta
 
     def complete_stream(
         self,

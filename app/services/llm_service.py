@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-import time
+import hashlib
+import json
 from typing import Any
 
 import structlog
 
+from app.cache.semantic import EstimationSemanticCache
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
-from app.dependencies import get_llm_wrapper
+from app.dependencies import get_cache, get_llm_wrapper, get_semantic_cache
+from app.guardrails.input import check_input
+from app.guardrails.output import enforce_scope_response
+from app.prompts.loader import render_estimation_prompt
+from app.schemas.estimation import EstimationRequest, EstimationResult
+from app.services.cache import EstimationCache
 
 log = structlog.get_logger()
 
 MAX_TOKENS = 4000
+PROMPT_VERSION = "v1"
 
 
 class LLMServiceError(Exception):
@@ -62,20 +70,99 @@ def _invoke_llm(
     )
 
 
-def generate_estimation(transcription: str) -> dict[str, Any]:
-    """Generate a software estimation from a meeting transcription using the LLM wrapper."""
-    system_prompt = build_system_prompt()
-    t0 = time.perf_counter()
+def _invoke_llm_structured(
+    *,
+    system_prompt: str,
+    user_message: str,
+    model_override: str | None = None,
+    max_tokens: int = MAX_TOKENS,
+) -> tuple[EstimationResult, dict[str, Any]]:
+    """Single seam for structured LLM calls. Tests monkeypatch this."""
+    wrapper = get_llm_wrapper()
+    return wrapper.complete_structured(
+        system_prompt=system_prompt,
+        user_message=user_message,
+        response_model=EstimationResult,
+        model_override=model_override,
+        max_tokens=max_tokens,
+    )
 
-    log.info("generating_estimation")
+
+def _exact_cache_key(request: EstimationRequest, prompt_version: str, model: str) -> str:
+    """Deterministic SHA-256 key over typed request, prompt_version, and model."""
+    payload = json.dumps(
+        {
+            "description": request.description,
+            "project_type": request.project_type.value,
+            "detail_level": request.detail_level.value,
+            "output_format": request.output_format.value,
+            "reference_projects": (
+                [p.model_dump() for p in request.reference_projects]
+                if request.reference_projects
+                else None
+            ),
+            "prompt_version": prompt_version,
+            "model": model,
+        },
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    return f"estimation:v2:{digest}"
+
+
+def generate_estimation(
+    request: EstimationRequest,
+    prompt_version: str = PROMPT_VERSION,
+    openai_client: Any | None = None,
+    exact_cache: EstimationCache | None = None,
+    semantic_cache: EstimationSemanticCache | None = None,
+) -> dict[str, Any]:
+    """Generate a structured software estimation with guardrails and two-tier cache."""
+    # 1. Input guardrails run before any cache lookup.
+    check_input(request.description, openai_client=openai_client)
+
+    cache = exact_cache if exact_cache is not None else get_cache()
+    sem_cache = semantic_cache if semantic_cache is not None else get_semantic_cache()
+    model_name = get_llm_wrapper().primary_model
+
+    # 2. Exact-match cache lookup.
+    cache_key = _exact_cache_key(request, prompt_version, model_name)
+    cached = cache.get(cache_key)
+    if cached:
+        log.info("estimation_cache_hit", kind="exact", key_prefix=cache_key[:24])
+        return {
+            "result": EstimationResult.model_validate(cached["result"]),
+            "prompt_version": prompt_version,
+            "cached": True,
+        }
+
+    # 3. Semantic cache lookup.
+    if sem_cache is not None:
+        semantic_hit = sem_cache.lookup(request, prompt_version)
+        if semantic_hit is not None:
+            log.info("estimation_cache_hit", kind="semantic")
+            return {
+                "result": semantic_hit,
+                "prompt_version": prompt_version,
+                "cached": True,
+            }
+
+    # 4. Render versioned prompt and call structured LLM.
+    system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
+    log.info(
+        "generating_estimation",
+        prompt_version=prompt_version,
+        project_type=request.project_type.value,
+        detail_level=request.detail_level.value,
+        output_format=request.output_format.value,
+    )
 
     try:
-        result = _invoke_llm(
+        result, meta = _invoke_llm_structured(
             system_prompt=system_prompt,
-            user_message=transcription,
+            user_message=user_message,
             model_override=None,
             max_tokens=MAX_TOKENS,
-            thinking_budget=None,
         )
     except LLMServiceError:
         raise
@@ -83,9 +170,30 @@ def generate_estimation(transcription: str) -> dict[str, Any]:
         log.error("llm_call_failed", error=str(exc), error_type=type(exc).__name__)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
 
-    result["latency_ms"] = int((time.perf_counter() - t0) * 1000)
-    result["cost_usd"] = round(float(result.get("cost_usd", 0.0)), 6)
-    result.setdefault("cache_hit", False)
-    result.setdefault("finish_reason", "stop")
+    # 5. Output guardrail filter.
+    result = enforce_scope_response(result)
 
-    return result
+    # 6. Persist in both caches only after validation succeeds.
+    cache.set(
+        cache_key,
+        {
+            "result": result.model_dump(mode="json"),
+            "prompt_version": prompt_version,
+        },
+    )
+    if sem_cache is not None:
+        sem_cache.store(request, result, prompt_version)
+
+    log.info(
+        "estimation_generated",
+        prompt_version=prompt_version,
+        confidence_pct=result.confidence_pct,
+        total_cost_eur=result.total_cost_eur,
+        phases=len(result.phases),
+        **meta,
+    )
+    return {
+        "result": result,
+        "prompt_version": prompt_version,
+        "cached": False,
+    }
