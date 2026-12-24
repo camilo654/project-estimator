@@ -1,29 +1,41 @@
+from enum import Enum
+
 from pydantic import BaseModel, Field
 
 
+class ProjectType(str, Enum):
+    MOBILE_APP = "mobile_app"
+    WEB_SAAS = "web_saas"
+    INTERNAL_TOOL = "internal_tool"
+    DATA_PIPELINE = "data_pipeline"
+
+
+class DetailLevel(str, Enum):
+    SUMMARY = "summary"
+    MEDIUM = "medium"
+    DETAILED = "detailed"
+
+
+class OutputFormat(str, Enum):
+    PHASES_TABLE = "phases_table"
+    LINE_ITEMS = "line_items"
+    NARRATIVE = "narrative"
+
+
 class EstimationRequest(BaseModel):
-    """Incoming request containing a meeting transcription to estimate."""
+    """Incoming request containing structured project parameters to estimate."""
 
-    transcription: str = Field(..., min_length=50, description="Meeting transcription text")
+    description: str = Field(min_length=20, max_length=2000)
+    project_type: ProjectType
+    detail_level: DetailLevel
+    output_format: OutputFormat
 
-class TokenUsage(BaseModel):
-    """Token consumption details from the LLM call."""
-
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
 
 class EstimationResponse(BaseModel):
-    """Response containing the generated estimation and metadata."""
+    """Response containing the generated estimation text and prompt version."""
 
-    estimation: str = Field(..., description="Generated software estimation in markdown")
-    model: str = Field(..., description="LLM model used")
-    provider: str = Field(..., description="LLM provider used")
-    finish_reason: str = Field(default="stop", description="Reason the model stopped generating")
-    usage: TokenUsage
-    latency_ms: int = Field(default=0, description="Server-side total latency in milliseconds")
-    cache_hit: bool = Field(default=False, description="True when the response came from Redis")
-    cost_usd: float = Field(default=0.0, description="Estimated USD cost based on token usage")
+    text: str
+    prompt_version: str
 
 
 class StreamEstimationRequest(BaseModel):

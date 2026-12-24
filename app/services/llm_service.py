@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import structlog
 
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
 from app.dependencies import get_llm_wrapper
+from app.prompts.loader import render_estimation_prompt
+from app.schemas.estimation import EstimationRequest
 
 log = structlog.get_logger()
 
 MAX_TOKENS = 4000
+PROMPT_VERSION = "v1"
 
 
 class LLMServiceError(Exception):
@@ -62,17 +64,25 @@ def _invoke_llm(
     )
 
 
-def generate_estimation(transcription: str) -> dict[str, Any]:
-    """Generate a software estimation from a meeting transcription using the LLM wrapper."""
-    system_prompt = build_system_prompt()
-    t0 = time.perf_counter()
+def generate_estimation(
+    request: EstimationRequest,
+    prompt_version: str = PROMPT_VERSION,
+) -> dict[str, str]:
+    """Generate a software estimation from structured request parameters."""
+    system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
 
-    log.info("generating_estimation")
+    log.info(
+        "generating_estimation",
+        prompt_version=prompt_version,
+        project_type=request.project_type.value,
+        detail_level=request.detail_level.value,
+        output_format=request.output_format.value,
+    )
 
     try:
         result = _invoke_llm(
             system_prompt=system_prompt,
-            user_message=transcription,
+            user_message=user_message,
             model_override=None,
             max_tokens=MAX_TOKENS,
             thinking_budget=None,
@@ -83,9 +93,7 @@ def generate_estimation(transcription: str) -> dict[str, Any]:
         log.error("llm_call_failed", error=str(exc), error_type=type(exc).__name__)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
 
-    result["latency_ms"] = int((time.perf_counter() - t0) * 1000)
-    result["cost_usd"] = round(float(result.get("cost_usd", 0.0)), 6)
-    result.setdefault("cache_hit", False)
-    result.setdefault("finish_reason", "stop")
-
-    return result
+    return {
+        "text": str(result.get("estimation", "")),
+        "prompt_version": prompt_version,
+    }
