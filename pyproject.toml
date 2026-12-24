@@ -17,6 +17,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "structlog>=24.0",
     "litellm>=1.50",
+    "instructor>=1.5",
     "redis>=5.0",
     "sse-starlette>=2.1",
     "streamlit>=1.68.0",

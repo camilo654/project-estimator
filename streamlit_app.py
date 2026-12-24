@@ -94,8 +94,37 @@ if submitted:
             except httpx.HTTPError as exc:
                 st.error(f"Could not reach the estimator at `{ESTIMATE_ENDPOINT}`: {exc}")
             else:
-                st.markdown(data["text"])
-                st.caption(f"Prompt version: `{data['prompt_version']}`")
+                result = data["result"]
+                if result["confidence_pct"] < 30:
+                    st.warning(result["summary"])
+                else:
+                    st.subheader("Estimation Summary")
+                    st.markdown(result["summary"])
+
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Total cost", f"€{result['total_cost_eur']:,}")
+                    m2.metric("Duration", f"{result['total_duration_weeks']} weeks")
+                    m3.metric("Confidence", f"{result['confidence_pct']}%")
+
+                    st.subheader("Phases")
+                    st.dataframe(
+                        result["phases"],
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "name": "Phase",
+                            "duration_weeks": st.column_config.NumberColumn(
+                                "Weeks", format="%d w"
+                            ),
+                            "cost_eur": st.column_config.NumberColumn(
+                                "Cost", format="€%d"
+                            ),
+                            "summary": "Scope",
+                        },
+                    )
+                st.caption(
+                    f"Prompt version: `{data['prompt_version']}` · Cached: `{data['cached']}`"
+                )
 
 with st.sidebar:
     st.header("Service")

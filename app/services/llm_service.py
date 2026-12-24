@@ -9,7 +9,7 @@ import structlog
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
 from app.dependencies import get_llm_wrapper
 from app.prompts.loader import render_estimation_prompt
-from app.schemas.estimation import EstimationRequest
+from app.schemas.estimation import EstimationRequest, EstimationResult
 
 log = structlog.get_logger()
 
@@ -64,11 +64,29 @@ def _invoke_llm(
     )
 
 
+def _invoke_llm_structured(
+    *,
+    system_prompt: str,
+    user_message: str,
+    model_override: str | None = None,
+    max_tokens: int = MAX_TOKENS,
+) -> tuple[EstimationResult, dict[str, Any]]:
+    """Single seam for structured LLM calls. Tests monkeypatch this."""
+    wrapper = get_llm_wrapper()
+    return wrapper.complete_structured(
+        system_prompt=system_prompt,
+        user_message=user_message,
+        response_model=EstimationResult,
+        model_override=model_override,
+        max_tokens=max_tokens,
+    )
+
+
 def generate_estimation(
     request: EstimationRequest,
     prompt_version: str = PROMPT_VERSION,
-) -> dict[str, str]:
-    """Generate a software estimation from structured request parameters."""
+) -> dict[str, Any]:
+    """Generate a structured software estimation from request parameters."""
     system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
 
     log.info(
@@ -80,12 +98,11 @@ def generate_estimation(
     )
 
     try:
-        result = _invoke_llm(
+        result, meta = _invoke_llm_structured(
             system_prompt=system_prompt,
             user_message=user_message,
             model_override=None,
             max_tokens=MAX_TOKENS,
-            thinking_budget=None,
         )
     except LLMServiceError:
         raise
@@ -93,7 +110,16 @@ def generate_estimation(
         log.error("llm_call_failed", error=str(exc), error_type=type(exc).__name__)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
 
+    log.info(
+        "estimation_generated",
+        prompt_version=prompt_version,
+        confidence_pct=result.confidence_pct,
+        total_cost_eur=result.total_cost_eur,
+        phases=len(result.phases),
+        **meta,
+    )
     return {
-        "text": str(result.get("estimation", "")),
+        "result": result,
         "prompt_version": prompt_version,
+        "cached": False,
     }
