@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +30,17 @@ def _fake_result() -> EstimationResult:
         total_duration_weeks=5,
         total_cost_eur=10000,
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep endpoint tests deterministic even when a local Redis container is running."""
+    monkeypatch.setattr(
+        llm_service,
+        "get_cache",
+        lambda: SimpleNamespace(get=lambda _k: None, set=lambda _k, _v: None),
+    )
+    monkeypatch.setattr(llm_service, "get_semantic_cache", lambda: None)
 
 
 @pytest.fixture
