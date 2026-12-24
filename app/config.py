@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379"
     CACHE_TTL: int = 86400
 
+    # --- Session 4 fields (semantic cache) ---
+    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    SEMANTIC_CACHE_THRESHOLD: float = 0.85
+    SEMANTIC_CACHE_TTL: int = 86400
+    SEMANTIC_CACHE_LOG_ONLY: bool = False
+
     ESTIMATOR_API_BASE_URL: str = "http://localhost:8000"
 
     @model_validator(mode="after")

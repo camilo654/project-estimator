@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 import structlog
 
+from app.cache.semantic import EstimationSemanticCache
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
-from app.dependencies import get_llm_wrapper
+from app.dependencies import get_cache, get_llm_wrapper, get_semantic_cache
 from app.guardrails.input import check_input
 from app.guardrails.output import enforce_scope_response
 from app.prompts.loader import render_estimation_prompt
 from app.schemas.estimation import EstimationRequest, EstimationResult
+from app.services.cache import EstimationCache
 
 log = structlog.get_logger()
 
@@ -84,16 +88,67 @@ def _invoke_llm_structured(
     )
 
 
+def _exact_cache_key(request: EstimationRequest, prompt_version: str, model: str) -> str:
+    """Deterministic SHA-256 key over typed request, prompt_version, and model."""
+    payload = json.dumps(
+        {
+            "description": request.description,
+            "project_type": request.project_type.value,
+            "detail_level": request.detail_level.value,
+            "output_format": request.output_format.value,
+            "reference_projects": (
+                [p.model_dump() for p in request.reference_projects]
+                if request.reference_projects
+                else None
+            ),
+            "prompt_version": prompt_version,
+            "model": model,
+        },
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    return f"estimation:v2:{digest}"
+
+
 def generate_estimation(
     request: EstimationRequest,
     prompt_version: str = PROMPT_VERSION,
     openai_client: Any | None = None,
+    exact_cache: EstimationCache | None = None,
+    semantic_cache: EstimationSemanticCache | None = None,
 ) -> dict[str, Any]:
-    """Generate a structured software estimation from request parameters."""
+    """Generate a structured software estimation with guardrails and two-tier cache."""
+    # 1. Input guardrails run before any cache lookup.
     check_input(request.description, openai_client=openai_client)
 
-    system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
+    cache = exact_cache if exact_cache is not None else get_cache()
+    sem_cache = semantic_cache if semantic_cache is not None else get_semantic_cache()
+    model_name = get_llm_wrapper().primary_model
 
+    # 2. Exact-match cache lookup.
+    cache_key = _exact_cache_key(request, prompt_version, model_name)
+    cached = cache.get(cache_key)
+    if cached:
+        log.info("estimation_cache_hit", kind="exact", key_prefix=cache_key[:24])
+        return {
+            "result": EstimationResult.model_validate(cached["result"]),
+            "prompt_version": prompt_version,
+            "cached": True,
+        }
+
+    # 3. Semantic cache lookup.
+    if sem_cache is not None:
+        semantic_hit = sem_cache.lookup(request, prompt_version)
+        if semantic_hit is not None:
+            log.info("estimation_cache_hit", kind="semantic")
+            return {
+                "result": semantic_hit,
+                "prompt_version": prompt_version,
+                "cached": True,
+            }
+
+    # 4. Render versioned prompt and call structured LLM.
+    system_prompt, user_message = render_estimation_prompt(request, version=prompt_version)
     log.info(
         "generating_estimation",
         prompt_version=prompt_version,
@@ -115,7 +170,19 @@ def generate_estimation(
         log.error("llm_call_failed", error=str(exc), error_type=type(exc).__name__)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
 
+    # 5. Output guardrail filter.
     result = enforce_scope_response(result)
+
+    # 6. Persist in both caches only after validation succeeds.
+    cache.set(
+        cache_key,
+        {
+            "result": result.model_dump(mode="json"),
+            "prompt_version": prompt_version,
+        },
+    )
+    if sem_cache is not None:
+        sem_cache.store(request, result, prompt_version)
 
     log.info(
         "estimation_generated",
