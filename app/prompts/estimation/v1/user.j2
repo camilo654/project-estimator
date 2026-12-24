@@ -7,3 +7,11 @@ Estimate the following software project:
 <project_description>
 {{ description }}
 </project_description>
+{% if reference_projects %}
+
+<reference_projects>
+{% for project in reference_projects %}
+- {{ project.name }}: {{ project.summary }} (Actual: {{ project.actual_hours }}h, {{ project.actual_cost_eur }} EUR)
+{% endfor %}
+</reference_projects>
+{% endif %}

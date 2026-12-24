@@ -103,3 +103,20 @@ def test_estimate_endpoint_returns_500_on_llm_error(
     response = client.post("/api/v1/estimate", json=_valid_payload())
     assert response.status_code == 500
     assert "upstream unavailable" in response.json()["detail"]
+
+
+def test_estimate_endpoint_supports_prompt_version_query_param(
+    client: TestClient,
+    call_log: list[dict],
+) -> None:
+    response = client.post("/api/v1/estimate?prompt_version=v2", json=_valid_payload())
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["prompt_version"] == "v2"
+    assert "Benchmark A" in call_log[0]["system_prompt"]
+
+
+def test_estimate_endpoint_returns_404_for_unknown_prompt_version(client: TestClient) -> None:
+    response = client.post("/api/v1/estimate?prompt_version=v99", json=_valid_payload())
+    assert response.status_code == 404

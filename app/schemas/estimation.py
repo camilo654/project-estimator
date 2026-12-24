@@ -22,6 +22,15 @@ class OutputFormat(str, Enum):
     NARRATIVE = "narrative"
 
 
+class ReferenceProject(BaseModel):
+    """Historical project used as empirical context for estimation."""
+
+    name: str = Field(min_length=2, max_length=120)
+    summary: str = Field(min_length=10, max_length=500)
+    actual_hours: int = Field(gt=0)
+    actual_cost_eur: float = Field(gt=0)
+
+
 class EstimationRequest(BaseModel):
     """Incoming request containing structured project parameters to estimate."""
 
@@ -29,6 +38,7 @@ class EstimationRequest(BaseModel):
     project_type: ProjectType
     detail_level: DetailLevel
     output_format: OutputFormat
+    reference_projects: list[ReferenceProject] | None = None
 
 
 class EstimationResponse(BaseModel):
