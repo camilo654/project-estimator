@@ -50,7 +50,7 @@ def _make_cache(
 
     monkeypatch.setattr(
         "redisvl.index.SearchIndex.from_dict",
-        lambda _schema: fake_index,
+        lambda _schema, **_kwargs: fake_index,
     )
     vectorizer = SimpleNamespace(embed=lambda _text: [0.1, 0.2, 0.3])
     cache = EstimationSemanticCache(
